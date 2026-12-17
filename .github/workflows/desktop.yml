@@ -1,0 +1,69 @@
+# BusyAI Desktop (desktop/): the Tauri tray app on the Windows client core.
+# On a real Windows runner: the UI tests, the app's Rust tests (with the
+# cfg(windows) session code compiled), clippy, and an unsigned NSIS and MSI
+# build uploaded as an artifact. Same rules as ci.yml: read-only token, no
+# secrets, actions pinned by commit.
+name: Desktop
+
+on:
+  push:
+    branches: [main]
+    paths: ["desktop/**", "clients/core/**", "clients/protocol/**", "clients/windows/**", ".github/workflows/desktop.yml"]
+  pull_request:
+    paths: ["desktop/**", "clients/core/**", "clients/protocol/**", "clients/windows/**", ".github/workflows/desktop.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST_TOOLCHAIN: "1.98.1"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows:
+    name: desktop-windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (pinned)
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
+      # The runner's own Node; npm ci installs exactly package-lock.json.
+      - name: UI dependencies
+        run: |
+          node --version
+          npm ci --no-audit --no-fund
+      - name: UI type check and tests
+        run: |
+          npm run typecheck
+          npm test
+      - name: App Rust format, clippy and tests (Windows code paths compiled)
+        working-directory: desktop/src-tauri
+        run: |
+          npm --prefix .. run build
+          rustup run "$RUST_TOOLCHAIN" cargo fmt --check
+          rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --all-targets -- -D warnings
+          rustup run "$RUST_TOOLCHAIN" cargo test --locked
+      - name: Build the installers (unsigned)
+        run: |
+          rustup default "$RUST_TOOLCHAIN"
+          npx tauri build --ci -- --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: busyai-desktop-windows-unsigned
+          path: |
+            desktop/src-tauri/target/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 14

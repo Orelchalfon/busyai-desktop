@@ -217,6 +217,18 @@ pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Ensured, String> 
 
 /// [`ensure`] with the launcher's token for `url` (None: no launcher).
 pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<String>) -> Result<Ensured, String> {
+    ensure_python(url, bundled_python(exe).as_deref(), wait, launcher)
+}
+
+/// [`ensure_with`] for a client whose bundled Python is not at the
+/// install layout [`bundled_python`] expects (the desktop app keeps it in
+/// its resources). `python` None: nothing is started.
+pub fn ensure_python(
+    url: &str,
+    python: Option<&Path>,
+    wait: Duration,
+    launcher: Option<String>,
+) -> Result<Ensured, String> {
     let unverified = || Ensured {
         started: None,
         url: url.to_string(),
@@ -234,7 +246,7 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
             ..unverified()
         });
     }
-    let Some(python) = bundled_python(exe) else {
+    let Some(python) = python else {
         return Ok(unverified());
     };
     match owner::place(addr, &|a| owner::listener(a, PROBE_WAIT))? {
@@ -245,7 +257,7 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
             }
             eprintln!("Starting the bundled brain on {addr}. It stops when this run ends.");
             let token = owner::random_hex()?;
-            let started = StartedBrain::start(command(&python, addr, &token), addr, wait)?;
+            let started = StartedBrain::start(command(python, addr, &token), addr, wait)?;
             Ok(Ensured {
                 started: Some(started),
                 url: owner::url(addr),

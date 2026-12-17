@@ -85,6 +85,16 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Answers a `confirm.request` interactively (a GUI's countdown dialog):
+/// true approves. It may block until the user answers; it should give up and
+/// return false before the request's `countdown_s` runs out. Without one,
+/// [`ClientConfig::confirm`] answers.
+pub type ConfirmHandler = Box<dyn FnMut(&ConfirmRequest) -> bool>;
+
+/// Sees every brain event as it arrives, before the session acts on it, so a
+/// GUI can show labels, replies and confirmations live. It only observes.
+pub type EventObserver = Box<dyn FnMut(&BrainEvent)>;
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -144,6 +154,10 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// A GUI's answer to confirmations; None: `cfg.confirm` answers.
+    confirm_handler: Option<ConfirmHandler>,
+    /// A GUI's view of the brain's events.
+    observer: Option<EventObserver>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -175,6 +189,8 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirm_handler: None,
+            observer: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -403,6 +419,9 @@ impl<T: Transport> Client<T> {
             Some(Incoming::Text(t)) => t,
         };
         let event = BrainEvent::parse(&text)?;
+        if let Some(observe) = &mut self.observer {
+            observe(&event);
+        }
         self.handle(&event)?;
         Ok(Some(event))
     }
@@ -427,7 +446,11 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = !self.stopped
+                    && match &mut self.confirm_handler {
+                        Some(ask) => ask(r),
+                        None => self.cfg.confirm == ConfirmPolicy::Approve,
+                    };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -609,6 +632,17 @@ impl<T: Transport> Client<T> {
     /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
+    }
+
+    /// Answer confirmations with `handler` instead of `cfg.confirm`. A
+    /// stopped session still denies without asking.
+    pub fn set_confirm_handler(&mut self, handler: ConfirmHandler) {
+        self.confirm_handler = Some(handler);
+    }
+
+    /// Show every brain event to `observer` as it arrives.
+    pub fn set_observer(&mut self, observer: EventObserver) {
+        self.observer = Some(observer);
     }
 
     /// Feed everything the user did since the last poll to the session.

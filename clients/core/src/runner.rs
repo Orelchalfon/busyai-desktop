@@ -19,7 +19,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
+use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, ConfirmHandler, EventObserver, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -196,13 +196,33 @@ pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks
     Ok(lines)
 }
 
+/// What a GUI client adds to a run: its own answer to confirmations and a
+/// live view of the brain's events. The default is the headless behaviour.
+#[derive(Default)]
+pub struct UiHooks {
+    pub confirm: Option<ConfirmHandler>,
+    pub observer: Option<EventObserver>,
+}
+
 /// [`run_with`] that hands each line to `output` as it comes, so command
 /// results and replies stay visible even when the task fails.
 pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_with_ui(client_name, a, backends, hooks, UiHooks::default(), output)
+}
+
+/// [`run_with_output`] for a GUI client, with [`UiHooks`].
+pub fn run_with_ui(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
     mut hooks: RunHooks,
+    ui: UiHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
@@ -236,6 +256,12 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(confirm) = ui.confirm {
+        c.set_confirm_handler(confirm);
+    }
+    if let Some(observer) = ui.observer {
+        c.set_observer(observer);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {

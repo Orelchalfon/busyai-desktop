@@ -209,6 +209,86 @@ fn confirmations_are_denied_and_queries_never_read_other_apps() {
 }
 
 #[test]
+fn a_gui_answers_confirmations_and_sees_every_event() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let a = asked.clone();
+    // Approves "first", denies anything else: the handler's answer is sent.
+    c.set_confirm_handler(Box::new(move |r: &ConfirmRequest| {
+        a.borrow_mut().push(r.summary.clone());
+        r.summary == "first"
+    }));
+    let s = seen.clone();
+    c.set_observer(Box::new(move |e: &BrainEvent| {
+        s.borrow_mut().push(match e {
+            BrainEvent::ConfirmRequest(_) => "confirm".into(),
+            BrainEvent::Say(say) => format!("say {}", say.text),
+            other => format!("{other:?}"),
+        })
+    }));
+    brain.say("say", json!({"text": "hello"}));
+    c.pump(T).unwrap();
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "summary": "first", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k2", "summary": "second", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k2", "approved": false})
+    );
+    assert_eq!(*asked.borrow(), ["first", "second"]);
+    assert_eq!(*seen.borrow(), ["say hello", "confirm", "confirm"]);
+}
+
+#[test]
+fn a_stopped_session_denies_without_asking_the_gui() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    let asked = Rc::new(Cell::new(false));
+    let a = asked.clone();
+    c.set_confirm_handler(Box::new(move |_: &ConfirmRequest| {
+        a.set(true);
+        true
+    }));
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
+    c.on_user_event(esc(1.0)).unwrap();
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "summary": "send", "countdown_s": 60}),
+    );
+    // A stopped session may have sent its stop first; find the reply.
+    c.pump(T).unwrap();
+    loop {
+        let (kind, data) = brain.next();
+        if kind == "confirm.reply" {
+            assert_eq!(data, json!({"confirm_id": "k1", "approved": false}));
+            break;
+        }
+    }
+    assert!(!asked.get(), "a stopped session never asks");
+}
+
+#[test]
 fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     h.tree.borrow_mut().extend([
